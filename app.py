@@ -1047,6 +1047,14 @@ form.f.editing{border-color:var(--gold);box-shadow:0 0 0 1px rgba(217,169,78,.35
 .preview{display:flex;gap:4px 20px;flex-wrap:wrap;align-items:baseline;font-size:12px;color:var(--muted)}
 .preview b{color:var(--text);font-variant-numeric:tabular-nums}
 .preview .ed{color:var(--gold);font-weight:600}
+/* edicao em janela: so aparece ao clicar no lapis */
+.modal{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.6);display:flex;align-items:flex-start;justify-content:center;padding:70px 16px 16px;overflow:auto}
+.modal[hidden]{display:none}
+.modal form.f{grid-template-columns:repeat(4,minmax(0,1fr));width:min(720px,100%);margin:0;box-shadow:0 12px 40px rgba(0,0,0,.5)}
+.modal form.f .c1,.modal form.f .c2{grid-column:span 1}.modal form.f .c3{grid-column:span 2}.modal form.f .c4{grid-column:span 3}
+.mhead{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;font-size:13px;color:var(--muted);border-bottom:1px solid var(--line);padding-bottom:6px}
+.mhead b{color:var(--text)}
+@media (max-width:620px){.modal form.f{grid-template-columns:repeat(2,minmax(0,1fr))}.modal form.f .c3,.modal form.f .c4{grid-column:1/-1}}
 
 /* compras pendentes + a pagar lado a lado */
 .duo{display:grid;grid-template-columns:1fr;gap:8px;margin-bottom:8px;align-items:start}
@@ -1183,8 +1191,10 @@ td.gc{width:28px}
   <div class="cards" id="cards"></div>
   <div class="panel hp" id="passers_box"><div class="ptitle">Lucro por repassador <span class="sub">(segue os filtros da tabela)</span></div><div class="pwrap" id="passers_tbl"></div></div>
 
-  <form id="f" class="f panel" autocomplete="off">
+  <div class="modal" id="editbox" hidden onmousedown="if(event.target===this)closeEdit()">
+  <form id="f" class="f panel editing" autocomplete="off">
     <input type="hidden" id="id">
+    <div class="mhead"><span><span id="edit_head">Editar venda</span> <b id="edit_title"></b></span><button type="button" class="sm" onclick="closeEdit()" title="Fechar (Esc)">×</button></div>
     <label class="c2">Data<input type="date" id="date" required></label>
     <label class="c2">Cliente/conta<input id="client" required></label>
     <label class="c2">Nº pedido Eldorado<input id="order_id"></label>
@@ -1202,9 +1212,10 @@ td.gc{width:28px}
     <label class="c4">Obs<input id="notes"></label>
     <div class="frow3">
       <div class="preview" id="preview"></div>
-      <div class="fbtn"><button class="primary" id="save">Salvar</button><button type="button" id="clear" onclick="resetForm()">Limpar</button></div>
+      <div class="fbtn"><button class="primary" id="save">Salvar</button><button type="button" id="clear" onclick="closeEdit()">Cancelar</button></div>
     </div>
   </form>
+  </div>
   <datalist id="games"><option>fortnite</option><option>valorant</option></datalist>
   <datalist id="allboosters"></datalist>
   <datalist id="boosterlist"></datalist>
@@ -1237,6 +1248,7 @@ td.gc{width:28px}
         <option value="">Todo período</option><option value="today">Hoje</option>
         <option value="week">Últimos 7 dias</option><option value="month">Este mês</option>
       </select>
+      <button class="primary" onclick="newSale()" title="Cadastrar uma venda feita fora do Eldorado">+ venda manual</button>
       <button onclick="exportCsv()">Exportar CSV</button>
       <button onclick="backupNow()">Backup do banco</button>
     </div>
@@ -1532,7 +1544,7 @@ function applyFee() {
 function setEditing(on) {
   $('f').classList.toggle('editing', on);
   $('save').textContent = on ? 'Salvar alterações' : 'Salvar';
-  $('clear').textContent = on ? 'Cancelar' : 'Limpar';
+  $('clear').textContent = 'Cancelar';
 }
 function resetForm() {
   $('f').reset();
@@ -1556,9 +1568,21 @@ function edit(id) {
   setEditing(true);
   fillPurchaseOptions();
   preview();
-  window.scrollTo({top: 0});
+  $('edit_head').textContent = 'Editar venda ·';
+  $('edit_title').textContent = x.client + (x.game ? ' · ' + x.game : '');
+  $('editbox').hidden = false;
   $('client').focus();
 }
+// venda feita fora do eldorado: abre a mesma janela vazia
+function newSale() {
+  resetForm();
+  $('edit_head').textContent = 'Nova venda';
+  $('edit_title').textContent = '';
+  $('editbox').hidden = false;
+  $('client').focus();
+}
+function closeEdit() { $('editbox').hidden = true; resetForm(); }
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('editbox').hidden) closeEdit(); });
 $('f').onsubmit = async e => {
   e.preventDefault();
   const body = {};
@@ -1568,7 +1592,7 @@ $('f').onsubmit = async e => {
   try {
     await api(id ? '/api/sales/' + id : '/api/sales', id ? 'PUT' : 'POST', body);
   } catch (err) { alert(err.message); return; }
-  resetForm();
+  closeEdit();
   load();
 };
 $('status').addEventListener('change', preview);
