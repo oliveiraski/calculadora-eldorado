@@ -1,0 +1,6 @@
+boosts.db
+config.json
+*.db
+build/
+dist/
+__pycache__/
