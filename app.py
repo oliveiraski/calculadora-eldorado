@@ -129,6 +129,15 @@ def init_db():
             order_id TEXT PRIMARY KEY,
             sale_id INTEGER
         )""")
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS passer_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sale_id INTEGER NOT NULL,
+            old TEXT NOT NULL DEFAULT '',
+            new TEXT NOT NULL DEFAULT '',
+            ts TEXT NOT NULL
+        )""")
+    c.execute("CREATE INDEX IF NOT EXISTS passer_log_sale ON passer_log(sale_id)")
     ocols = [r[1] for r in c.execute("PRAGMA table_info(orders_seen)").fetchall()]
     if "eldo_status" not in ocols:
         c.execute("ALTER TABLE orders_seen ADD COLUMN eldo_status TEXT")
@@ -228,14 +237,26 @@ def insert_sale(d):
         list(p.values()),
     )
     new_id = cur.lastrowid
+    log_passer(c, new_id, "", p.get("passer"))
     c.commit()
     c.close()
     return new_id
 
 
+def log_passer(c, sale_id, old, new):
+    """guarda cada troca de repassador com data e hora"""
+    old, new = old or "", new or ""
+    if old != new:
+        c.execute("INSERT INTO passer_log (sale_id, old, new, ts) VALUES (?,?,?,?)",
+                  (sale_id, old, new, datetime.now().isoformat(timespec="seconds")))
+
+
 def set_passer(sale_id, passer):
     passer = norm_passer(passer)
     c = conn()
+    row = c.execute("SELECT passer FROM sales WHERE id=?", (sale_id,)).fetchone()
+    if row:
+        log_passer(c, sale_id, row["passer"], passer)
     cur = c.execute("UPDATE sales SET passer=? WHERE id=?", (passer, sale_id))
     found = cur.rowcount
     c.commit()
@@ -248,6 +269,10 @@ def update_sale(sale_id, d):
     p = norm_payload(d)
     validate(p)
     c = conn()
+    if "passer" in p:
+        row = c.execute("SELECT passer FROM sales WHERE id=?", (sale_id,)).fetchone()
+        if row:
+            log_passer(c, sale_id, row["passer"], p["passer"])
     cur = c.execute(
         f"UPDATE sales SET {','.join(k + '=?' for k in p)} WHERE id=?",
         list(p.values()) + [sale_id],
@@ -263,6 +288,7 @@ def delete_sale(sale_id):
     c = conn()
     c.execute("UPDATE purchases SET sale_id=NULL WHERE sale_id=?", (sale_id,))
     c.execute("DELETE FROM sales WHERE id=?", (sale_id,))
+    c.execute("DELETE FROM passer_log WHERE sale_id=?", (sale_id,))
     c.commit()
     c.close()
 
@@ -632,6 +658,11 @@ def list_sales(q):
 
     c = conn()
     sales = [calc(r, rate) for r in c.execute(sql, args).fetchall()]
+    logs = {}
+    for r in c.execute("SELECT sale_id, old, new, ts FROM passer_log ORDER BY id DESC"):
+        logs.setdefault(r["sale_id"], []).append({"old": r["old"], "new": r["new"], "ts": r["ts"]})
+    for x in sales:
+        x["plog"] = logs.get(x["id"], [])
     games = [r[0] for r in c.execute(
         "SELECT DISTINCT game FROM sales WHERE game<>'' ORDER BY game").fetchall()]
     c.close()
@@ -979,10 +1010,11 @@ def import_text(text, day, passer=""):
             continue
         if passer:
             it["passer"] = passer
-        c.execute(
+        cur = c.execute(
             f"INSERT INTO sales ({','.join(it)}) VALUES ({','.join('?' for _ in it)})",
             list(it.values()),
         )
+        log_passer(c, cur.lastrowid, "", passer)
         inserted += 1
     c.commit()
     c.close()
@@ -1133,6 +1165,17 @@ summary{cursor:pointer;color:var(--muted);text-transform:uppercase;font-size:11p
 
 select.psel{width:96px;height:22px;padding:0 4px;font-size:12px}
 select.psel.empty{color:var(--muted);border-style:dashed}
+.pcell{display:flex;align-items:center;gap:3px}
+button.hist{height:22px;padding:0 4px;display:inline-flex;align-items:center;gap:2px;background:none;border:1px solid transparent;color:var(--muted);font-size:10px;line-height:1}
+button.hist:hover{color:var(--text);border-color:var(--line)}
+button.hist.first{color:var(--pos)}
+button.hist.changed{color:#f0883e}
+button.hist svg{width:13px;height:13px}
+#plog{position:absolute;z-index:40;background:var(--surface2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12px;min-width:250px;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+#plog[hidden]{display:none}
+#plog .ph{color:var(--muted);font-size:11px;margin-bottom:4px;display:flex;justify-content:space-between;gap:12px}
+#plog .pr{display:flex;justify-content:space-between;gap:14px;padding:3px 0;border-top:1px solid var(--line)}
+#plog .pr span:last-child{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 /* histórico */
 .hbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:6px 10px;margin-bottom:8px}
 .hseg{display:flex;gap:4px;flex-wrap:wrap}
@@ -1355,6 +1398,7 @@ td.gc{width:28px}
   </div>
 </section>
 </main>
+<div id="plog" hidden></div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -1464,10 +1508,36 @@ function boosterCell(x) {
   return `<div class="bwrap"><select class="bsel" onchange="pickPurchase(${x.id}, this.value)"><option value="">escolher pedido...</option>${opts}</select>` +
     `<button title="Registrar compra de um booster para esta venda" onclick="openQuickBuy(${x.id})">+</button></div>`;
 }
+const HIST_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 7v5l3 2"/></svg>';
+// historico de trocas do repassador, abre ao clicar no reloginho
+function showPlog(ev, id) {
+  ev.stopPropagation();
+  const x = current.find(v => v.id === id), box = $('plog');
+  if (!x) return;
+  if (!box.hidden && box.dataset.id === String(id)) { box.hidden = true; return; }
+  const when = t => t.slice(8, 10) + '/' + t.slice(5, 7) + '/' + t.slice(2, 4) + ' ' + t.slice(11, 16);
+  const nm = v => v ? esc(v) : '<span class="sub">ninguém</span>';
+  const n = x.plog.length;
+  box.innerHTML = `<div class="ph"><span>Repassador · ${esc(x.client)}</span><span>${n} alteraç${n === 1 ? 'ão' : 'ões'}</span></div>` +
+    (n ? x.plog.map(l => `<div class="pr"><span>${nm(l.old)} → <b>${nm(l.new)}</b></span><span>${when(l.ts)}</span></div>`).join('')
+       : '<div class="sub">Nenhuma alteração registrada ainda.</div>');
+  const r = ev.currentTarget.getBoundingClientRect();
+  box.dataset.id = id; box.hidden = false;
+  box.style.top = (window.scrollY + r.bottom + 4) + 'px';
+  box.style.left = Math.max(8, Math.min(window.scrollX + r.left - 120, document.documentElement.clientWidth - box.offsetWidth - 8)) + 'px';
+}
+document.addEventListener('click', e => { const b = $('plog'); if (b && !b.hidden && !b.contains(e.target)) b.hidden = true; });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('plog')) $('plog').hidden = true; });
 function passerCell(x) {
   const names = PASSERS.includes(x.passer) || !x.passer ? PASSERS : [...PASSERS, x.passer];
-  return `<select class="psel ${x.passer ? '' : 'empty'}" title="Quem repassou o boost" onchange="setPasser(${x.id}, this.value)">` +
-    `<option value="">—</option>` + names.map(n => `<option ${n === x.passer ? 'selected' : ''}>${esc(n)}</option>`).join('') + '</select>';
+  const n = (x.plog || []).length;
+  const last = n ? ' · última: ' + x.plog[0].ts.replace('T', ' ').slice(0, 16) : '';
+  // verde = repassador so foi escolhido; laranja = trocou de alguem pra outro (ou tirou)
+  const trocas = (x.plog || []).filter(l => l.old).length;
+  const tip = n === 0 ? 'nenhuma alteração' : trocas ? `trocado ${trocas} vez${trocas === 1 ? '' : 'es'}` : 'escolhido, sem troca';
+  const btn = `<button class="hist ${trocas ? 'changed' : n ? 'first' : ''}" title="Histórico do repassador: ${tip}${last}" onclick="showPlog(event, ${x.id})">${HIST_ICON}${n ? n : ''}</button>`;
+  return `<div class="pcell"><select class="psel ${x.passer ? '' : 'empty'}" title="Quem repassou o boost" onchange="setPasser(${x.id}, this.value)">` +
+    `<option value="">—</option>` + names.map(n => `<option ${n === x.passer ? 'selected' : ''}>${esc(n)}</option>`).join('') + '</select>' + btn + '</div>';
 }
 async function setPasser(id, v) {
   try { await api('/api/sales/' + id + '/passer', 'POST', {passer: v}); } catch (e) { alert(e.message); }
