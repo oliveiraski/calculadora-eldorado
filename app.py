@@ -507,9 +507,11 @@ def available_purchases():
 
 def assign_purchase(sale_id, order_id):
     """Liga um pedido de compra a uma venda: booster, valor pago e marca o pedido como usado.
-    Se o pedido estava ligado a outra venda (ligação automática errada), solta a outra venda."""
+    Se o pedido ja estava em outra venda, NAO tira de la: e outro pagamento pro mesmo booster.
+    Usa uma compra livre igual (mesmo booster e jogo) se tiver, senao cria um pagamento novo."""
+    import uuid
     c = conn()
-    p = c.execute("SELECT seller, price, sale_id FROM purchases WHERE order_id=?",
+    p = c.execute("SELECT seller, price, game, sale_id FROM purchases WHERE order_id=?",
                   (order_id,)).fetchone()
     if not p:
         c.close()
@@ -517,11 +519,25 @@ def assign_purchase(sale_id, order_id):
     if not c.execute("SELECT 1 FROM sales WHERE id=?", (sale_id,)).fetchone():
         c.close()
         raise ValueError("Venda não encontrada.")
-    # se a venda já tinha outra compra ligada, essa outra volta a ficar livre
-    c.execute("UPDATE purchases SET sale_id=NULL WHERE sale_id=? AND order_id<>?", (sale_id, order_id))
     if p["sale_id"] and int(p["sale_id"]) != int(sale_id):
-        c.execute("UPDATE sales SET booster='', paid=0, paid_on=NULL WHERE id=? AND paid_on IS NULL",
-                  (p["sale_id"],))
+        twin = c.execute(
+            "SELECT order_id FROM purchases WHERE sale_id IS NULL AND lower(seller)=lower(?) "
+            "AND COALESCE(game,'')=COALESCE(?,'') AND abs(price-?)<0.01 AND (lower(COALESCE(status,'')) LIKE '%pending%' "
+            "OR lower(COALESCE(status,''))='pendente') ORDER BY COALESCE(ts, date) DESC LIMIT 1",
+            (p["seller"], p["game"], p["price"])).fetchone()
+        if twin:
+            order_id = twin["order_id"]
+        else:
+            order_id = f"manual-dup-{uuid.uuid4().hex[:10]}"
+            c.execute("INSERT INTO purchases (order_id, seller, game, price, status, date, sale_id) "
+                      "VALUES (?,?,?,?,?,?,NULL)",
+                      (order_id, p["seller"], p["game"], p["price"], "pendente", date.today().isoformat()))
+        p = c.execute("SELECT seller, price, game, sale_id FROM purchases WHERE order_id=?",
+                      (order_id,)).fetchone()
+    # se a venda ja tinha outra compra ligada, essa outra volta a ficar livre (copia de pagamento solta e apagada)
+    c.execute("DELETE FROM purchases WHERE sale_id=? AND order_id<>? AND order_id LIKE 'manual-dup-%'",
+              (sale_id, order_id))
+    c.execute("UPDATE purchases SET sale_id=NULL WHERE sale_id=? AND order_id<>?", (sale_id, order_id))
     c.execute("UPDATE sales SET booster=?, paid=?, paid_on=NULL, payable_hidden=0 WHERE id=?",
               (p["seller"], p["price"], sale_id))
     c.execute("UPDATE purchases SET sale_id=? WHERE order_id=?", (sale_id, order_id))
@@ -1538,12 +1554,14 @@ function boosterCell(x) {
   if (x.booster) return esc(x.booster);
   if (x.status === 'cancelado') return '—';
   if (QB_ID === x.id) return quickBuyForm(x);
-  const same = PENDING.filter(p => !x.game || !p.game || p.game === x.game);
-  const other = PENDING.filter(p => !same.includes(p));
+  const free = PENDING.filter(p => !p.sale_id), used = PENDING.filter(p => p.sale_id);
+  const same = free.filter(p => !x.game || !p.game || p.game === x.game);
+  const other = free.filter(p => !same.includes(p));
   const opt = (p, withGame) => `<option value="${esc(p.order_id)}">${esc(p.seller)} · ` + (withGame ? esc(p.game) + ' · ' : '') +
-    `${fmt(p.price)} · ${shortDate(p.date)}` + (p.sale_id ? ` (ligado: ${esc(p.client || 'outra venda')})` : '') + `</option>`;
+    `${fmt(p.price)} · ${shortDate(p.date)}` + (p.sale_id ? ` (já está em: ${esc(p.client || 'outra venda')})` : '') + `</option>`;
   const opts = same.map(p => opt(p, false)).join('') +
-    (other.length ? `<optgroup label="Outros jogos">${other.map(p => opt(p, true)).join('')}</optgroup>` : '');
+    (other.length ? `<optgroup label="Outros jogos">${other.map(p => opt(p, true)).join('')}</optgroup>` : '') +
+    (used.length ? `<optgroup label="Pagar de novo um booster já usado (não tira do outro pedido)">${used.map(p => opt(p, true)).join('')}</optgroup>` : '');
   return `<div class="bwrap"><select class="bsel" onchange="pickPurchase(${x.id}, this.value)"><option value="">escolher pedido...</option>${opts}</select>` +
     `<button title="Registrar compra de um booster para esta venda" onclick="openQuickBuy(${x.id})">+</button></div>`;
 }
@@ -1649,7 +1667,7 @@ function fillPurchaseOptions() {
   const list = PENDING.filter(p => !g || !p.game || p.game === g);
   $('purchase').innerHTML = '<option value="">escolher...</option>' + list.map(p =>
     `<option value="${esc(p.order_id)}" ${p.order_id === cur ? 'selected' : ''}>${esc(p.seller)} · ${esc(p.game)} · ${fmt(p.price)}` +
-    (p.sale_id ? ` (ligado: ${esc(p.client || 'outra venda')})` : '') + `</option>`).join('');
+    (p.sale_id ? ` (já está em: ${esc(p.client || 'outra venda')} · vira outro pagamento)` : '') + `</option>`).join('');
 }
 function pickFormPurchase() {
   const p = PENDING.find(x => x.order_id === $('purchase').value);
