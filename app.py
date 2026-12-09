@@ -1068,6 +1068,7 @@ form.f.editing{border-color:var(--gold);box-shadow:0 0 0 1px rgba(217,169,78,.35
 /* abas + filtros numa barra só */
 .toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:var(--surface);border:1px solid var(--line);border-bottom:none;border-radius:10px 10px 0 0;padding:0 10px 0 4px}
 .tabs{display:flex;overflow-x:auto}
+.ptabs{border-left:1px solid var(--line);padding-left:6px;margin-left:4px}
 button.tab{background:none;border:none;border-bottom:2px solid transparent;border-radius:0;color:var(--muted);padding:8px 12px;height:auto;font-weight:600}
 button.tab:hover{background:none;color:var(--text)}
 button.tab.on{color:var(--gold);border-bottom-color:var(--gold)}
@@ -1224,6 +1225,7 @@ td.gc{width:28px}
 
   <div class="toolbar">
     <div class="tabs" id="tabs"></div>
+    <div class="tabs ptabs" id="ptabs" title="Pedidos de quem repassou"></div>
     <div class="filters">
       <input id="q" placeholder="Buscar cliente, booster, obs, pedido..." oninput="loadSoon()">
       <select id="fstatus" onchange="load()">
@@ -1584,6 +1586,13 @@ function renderTabs(games) {
     `<button class="tab ${v === active ? 'on' : ''}" data-g="${esc(v)}" onclick="selectGame(this.dataset.g)">${esc(label)}</button>`).join('');
 }
 function selectGame(v) { $('fgame').value = v; load(); }
+// abas de quem repassou: clica pra ver so os pedidos dele, clica de novo pra voltar a todos
+function renderPasserTabs() {
+  const active = $('fpasser').value;
+  $('ptabs').innerHTML = PASSERS.map(n =>
+    `<button class="tab ${n === active ? 'on' : ''}" data-p="${esc(n)}" onclick="selectPasser(this.dataset.p)">Pedidos do ${esc(n)}</button>`).join('');
+}
+function selectPasser(n) { $('fpasser').value = $('fpasser').value === n ? '' : n; load(); }
 function oidOf(x) {
   if (x.order_id) return String(x.order_id);
   const m = /Eldorado #([0-9a-f-]{8,})/i.exec(x.notes || '');
@@ -1618,6 +1627,7 @@ function render() {
   renderPendentes();
   fillPurchaseOptions();
   renderTabs(r.games);
+  renderPasserTabs();
   $('games').innerHTML = r.games.map(x => `<option>${esc(x)}</option>`).join('');
   $('cards').innerHTML = [
     ['Vendas', s.count, ''],
