@@ -111,6 +111,8 @@ def init_db():
         c.execute("ALTER TABLE sales ADD COLUMN payable_hidden INTEGER NOT NULL DEFAULT 0")
     if "passer" not in cols:
         c.execute("ALTER TABLE sales ADD COLUMN passer TEXT NOT NULL DEFAULT ''")
+    if "tracker" not in cols:
+        c.execute("ALTER TABLE sales ADD COLUMN tracker TEXT NOT NULL DEFAULT ''")
     c.execute("""
         CREATE TABLE IF NOT EXISTS purchases (
             order_id TEXT PRIMARY KEY,
@@ -258,6 +260,28 @@ def set_passer(sale_id, passer):
     if row:
         log_passer(c, sale_id, row["passer"], passer)
     cur = c.execute("UPDATE sales SET passer=? WHERE id=?", (passer, sale_id))
+    found = cur.rowcount
+    c.commit()
+    c.close()
+    if not found:
+        raise ValueError("Venda não encontrada.")
+
+
+def clean_url(u):
+    u = str(u or "").strip()
+    if not u:
+        return ""
+    if not u.lower().startswith(("http://", "https://")):
+        u = "https://" + u
+    if len(u) > 500 or any(ch in u for ch in " \n\r\t\"<>"):
+        raise ValueError("Link inválido.")
+    return u
+
+
+def set_tracker(sale_id, url):
+    url = clean_url(url)
+    c = conn()
+    cur = c.execute("UPDATE sales SET tracker=? WHERE id=?", (url, sale_id))
     found = cur.rowcount
     c.commit()
     c.close()
@@ -1166,6 +1190,20 @@ summary{cursor:pointer;color:var(--muted);text-transform:uppercase;font-size:11p
 select.psel{width:96px;height:22px;padding:0 4px;font-size:12px}
 select.psel.empty{color:var(--muted);border-style:dashed}
 .pcell{display:flex;align-items:center;gap:3px}
+.tcell{display:flex;align-items:center;gap:2px;max-width:150px}
+a.trk{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 7px;border:1px solid rgba(88,166,255,.35);border-radius:6px;color:#58a6ff;text-decoration:none;font-size:12px;min-width:0;overflow:hidden}
+a.trk span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+a.trk svg{flex:none}
+a.trk:hover{background:rgba(88,166,255,.12);border-color:#58a6ff}
+button.tadd{height:22px;padding:0 7px;font-size:11px;color:var(--muted);background:none;border:1px dashed var(--line);border-radius:6px}
+button.tadd:hover{color:var(--text);border-color:var(--muted)}
+button.tedit{height:22px;width:20px;padding:0;background:none;border:1px solid transparent;color:var(--muted);font-size:12px;line-height:1}
+button.tedit:hover{color:var(--text);border-color:var(--line)}
+#tbox{position:absolute;z-index:40;background:var(--surface2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12px;width:340px;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+#tbox .ph{color:var(--muted);font-size:11px;margin-bottom:6px}
+#tbox input{width:100%;height:26px;font-size:12px;box-sizing:border-box}
+#tbox .tb{display:flex;gap:6px;justify-content:flex-end;margin-top:7px}
+#tbox .tb button{height:24px;padding:0 10px;font-size:12px}
 button.hist{height:22px;padding:0 4px;display:inline-flex;align-items:center;gap:2px;background:none;border:1px solid transparent;color:var(--muted);font-size:10px;line-height:1}
 button.hist:hover{color:var(--text);border-color:var(--line)}
 button.hist.first{color:var(--pos)}
@@ -1308,7 +1346,7 @@ td.gc{width:28px}
     <input type="hidden" id="fgame" value="">
   </div>
   <div class="wrap"><table>
-    <thead><tr><th>Data</th><th>Cliente</th><th>Jogo</th><th>Booster</th><th>Repassou</th><th class="n">Vendido</th>
+    <thead><tr><th>Data</th><th>Cliente</th><th>Jogo</th><th>Tracker</th><th>Booster</th><th>Repassou</th><th class="n">Vendido</th>
       <th class="n">Recebido</th><th class="n">Pago</th><th class="n">Lucro</th>
       <th>Status</th><th>Obs</th><th></th></tr></thead>
     <tbody id="rows"></tbody>
@@ -1399,6 +1437,7 @@ td.gc{width:28px}
 </section>
 </main>
 <div id="plog" hidden></div>
+<div id="tbox" hidden></div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -1528,6 +1567,47 @@ function showPlog(ev, id) {
 }
 document.addEventListener('click', e => { const b = $('plog'); if (b && !b.hidden && !b.contains(e.target)) b.hidden = true; });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('plog')) $('plog').hidden = true; });
+const LINK_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>';
+// tenta tirar o nick do link (tracker.gg / tracker.network: .../profile/<plataforma>/<nick>/...), senao mostra o site
+function trackerLabel(u) {
+  try {
+    const url = new URL(u), parts = url.pathname.split('/').filter(Boolean);
+    const i = parts.indexOf('profile');
+    if (i >= 0 && parts[i + 2]) return decodeURIComponent(parts[i + 2]);
+    return url.hostname.replace(/^www\./, '');
+  } catch (e) { return u; }
+}
+function trackerCell(x) {
+  if (!x.tracker) return `<button class="tadd" title="Colocar o link do tracker do cliente" onclick="editTracker(event, ${x.id})">+ link</button>`;
+  return `<div class="tcell"><a class="trk" href="${esc(x.tracker)}" target="_blank" rel="noopener" title="Abrir tracker: ${esc(x.tracker)}" onclick="return openTracker(event, this.href)">${LINK_ICON}<span>${esc(trackerLabel(x.tracker))}</span></a>` +
+    `<button class="tedit" title="Trocar o link" onclick="editTracker(event, ${x.id})">✎</button></div>`;
+}
+function openTracker(ev, url) {
+  // dentro da janela do app o link abre no navegador normal
+  ev.preventDefault();
+  api('/api/open', 'POST', {url}).catch(() => window.open(url, '_blank'));
+  return false;
+}
+function editTracker(ev, id) {
+  ev.stopPropagation();
+  const x = current.find(v => v.id === id), box = $('tbox');
+  if (!x) return;
+  box.innerHTML = `<div class="ph">Tracker · ${esc(x.client)}</div>` +
+    `<input id="tbox_in" placeholder="cole o link do tracker (ex: tracker.gg/...)" value="${esc(x.tracker || '')}">` +
+    `<div class="tb">${x.tracker ? '<button onclick="saveTracker(' + id + ', \'\')">Remover</button>' : ''}<button onclick="$('tbox').hidden=true">Cancelar</button><button class="primary" onclick="saveTracker(${id}, $('tbox_in').value)">Salvar</button></div>`;
+  const r = ev.currentTarget.getBoundingClientRect();
+  box.hidden = false;
+  box.style.top = (window.scrollY + r.bottom + 4) + 'px';
+  box.style.left = Math.max(8, Math.min(window.scrollX + r.left - 20, document.documentElement.clientWidth - box.offsetWidth - 8)) + 'px';
+  const inp = $('tbox_in'); inp.focus(); inp.select();
+  inp.onkeydown = e => { if (e.key === 'Enter') saveTracker(id, inp.value); };
+}
+async function saveTracker(id, v) {
+  try { await api('/api/sales/' + id + '/tracker', 'POST', {tracker: v}); $('tbox').hidden = true; } catch (e) { alert(e.message); return; }
+  load();
+}
+document.addEventListener('click', e => { const b = $('tbox'); if (b && !b.hidden && !b.contains(e.target)) b.hidden = true; });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('tbox')) $('tbox').hidden = true; });
 function passerCell(x) {
   const names = PASSERS.includes(x.passer) || !x.passer ? PASSERS : [...PASSERS, x.passer];
   const n = (x.plog || []).length;
@@ -1700,8 +1780,9 @@ function rowHtml(x) {
   const oid = oidOf(x), note = noteOf(x);
   return `<tr>
     <td class="w" title="${esc(x.date)}">${shortDate(x.date)}</td>
-    <td class="clip" title="${esc(x.client)}">${esc(x.client)}${oid ? `<span class="s2 cp" data-copy="${esc(oid)}" title="Pedido ${esc(oid)} (clique para copiar)" onclick="copyText(this.dataset.copy)">#${esc(oid.slice(0, 8))}</span>` : ''}</td>
+    <td class="clip" title="${esc(x.client)}${oid ? ' · pedido ' + esc(oid) : ''}">${esc(x.client)}</td>
     <td class="w gc">${gameCell(x.game)}</td>
+    <td>${trackerCell(x)}</td>
     <td>${boosterCell(x)}</td>
     <td>${passerCell(x)}</td>
     <td class="n">${fmt(x.sold)}<span class="s2">taxa ${x.fee_pct}%</span></td>
@@ -1715,7 +1796,7 @@ function rowHtml(x) {
 }
 function renderRows() {
   $('rows').innerHTML = current.length ? current.map(rowHtml).join('')
-    : '<tr><td colspan="12" class="sub" style="padding:14px 8px">Nenhuma venda encontrada com esses filtros.</td></tr>';
+    : '<tr><td colspan="13" class="sub" style="padding:14px 8px">Nenhuma venda encontrada com esses filtros.</td></tr>';
 }
 let LAST = null;
 function render() {
@@ -2976,6 +3057,21 @@ class Handler(BaseHTTPRequestHandler):
                 set_status(sid, self.read_body().get("status"))
                 self.send_json({"ok": True})
             self.handle_api(run_status)
+        elif path.startswith("/api/sales/") and path.endswith("/tracker"):
+            sid = self.sid(path)
+            if sid is None:
+                return
+            def run_tracker():
+                set_tracker(sid, self.read_body().get("tracker"))
+                self.send_json({"ok": True})
+            self.handle_api(run_tracker)
+        elif path == "/api/open":
+            def run_open():
+                u = clean_url(self.read_body().get("url"))
+                if u:
+                    webbrowser.open(u)
+                self.send_json({"ok": True})
+            self.handle_api(run_open)
         elif path.startswith("/api/sales/") and path.endswith("/passer"):
             sid = self.sid(path)
             if sid is None:
