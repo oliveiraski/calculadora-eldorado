@@ -274,6 +274,7 @@ def set_status(sale_id, status):
     c.execute("UPDATE sales SET status=? WHERE id=?", (status, sale_id))
     c.commit()
     c.close()
+    mark_done_paid()
 
 
 # ---------------------------------------------------------------- cálculos
@@ -561,7 +562,19 @@ def passer_stats(rows, rate):
     return out
 
 
+def mark_done_paid():
+    """venda marcada como feita ja conta o booster como pago (nao tem mais lista 'a pagar').
+    se nao precisou pagar, edita a venda e poe 0 no pago ao booster"""
+    c = conn()
+    today = date.today().isoformat()
+    c.execute("UPDATE sales SET paid_on=CASE WHEN date<? THEN date ELSE ? END "
+              "WHERE status='feito' AND paid>0 AND paid_on IS NULL", (today, today))
+    c.commit()
+    c.close()
+
+
 def list_sales(q):
+    mark_done_paid()
     try:
         rate = float((q.get("rate") or "5.5").replace(",", "."))
         if rate <= 0:
@@ -643,8 +656,6 @@ def list_sales(q):
         "boosters": boosters_info(),
         "purchases": available_purchases(),
         "pending_purchases": pending_purchases(),
-        "payables": payables(),
-        "payables_hidden": hidden_payables_count(),
         "fees": load_config().get("fees", {}),
         "by_game": sorted([[k, round(v, 2)] for k, v in by_game.items()], key=lambda x: -x[1]),
         "by_booster": sorted([[k, round(v, 2)] for k, v in by_booster.items()], key=lambda x: -x[1]),
@@ -1038,7 +1049,7 @@ form.f.editing{border-color:var(--gold);box-shadow:0 0 0 1px rgba(217,169,78,.35
 .preview .ed{color:var(--gold);font-weight:600}
 
 /* compras pendentes + a pagar lado a lado */
-.duo{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:8px;margin-bottom:8px;align-items:start}
+.duo{display:grid;grid-template-columns:1fr;gap:8px;margin-bottom:8px;align-items:start}
 .pbox{padding:7px 12px 8px}
 .ptitle{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);min-height:24px;margin-bottom:3px}
 .ptitle b{color:var(--text);letter-spacing:0;text-transform:none;font-size:12px;font-variant-numeric:tabular-nums}
@@ -1169,7 +1180,6 @@ td.gc{width:28px}
 <main>
 <section id="vendas">
   <div class="cards" id="cards"></div>
-  <div class="stats" id="stats"></div>
   <div class="panel hp" id="passers_box"><div class="ptitle">Lucro por repassador <span class="sub">(segue os filtros da tabela)</span></div><div class="pwrap" id="passers_tbl"></div></div>
 
   <form id="f" class="f panel" autocomplete="off">
@@ -1210,7 +1220,6 @@ td.gc{width:28px}
       </div>
       <div class="plist" id="pendentes"></div>
     </div>
-    <div class="pbox panel" id="payables"></div>
   </div>
 
   <div class="toolbar">
@@ -1452,40 +1461,7 @@ function pickPurchase(id, orderId) {
   return tryDo(async () => { await api('/api/sales/' + id + '/assign', 'POST', {purchase_id: orderId}); await load(); });
 }
 
-/* ---- a pagar ---- */
-function payBooster(encName) {
-  const name = decodeURIComponent(encName);
-  if (!confirm('Marcar como pago tudo que você deve a ' + name + '?')) return;
-  return tryDo(async () => { await api('/api/boosters/pay', 'POST', {booster: name}); await load(); });
-}
-function removePayable(encName) {
-  const name = decodeURIComponent(encName);
-  if (!confirm('Remover ' + name + ' da lista "A pagar"? As vendas e o lucro não mudam.')) return;
-  return tryDo(async () => { await api('/api/boosters/remove', 'POST', {booster: name}); await load(); });
-}
-function removeAllPayables() {
-  if (!confirm('Remover TODOS os boosters da lista "A pagar"? As vendas e o lucro não mudam.')) return;
-  return tryDo(async () => { await api('/api/boosters/remove', 'POST', {all: true}); await load(); });
-}
-function restorePayables() { return tryDo(async () => { await api('/api/boosters/restore', 'POST', {}); await load(); }); }
 function backupNow() { return tryDo(async () => { const j = await api('/api/backup', 'POST', {}); alert('Backup salvo em:\n' + j.path); }); }
-
-function renderPayables(r) {
-  const total = r.payables.reduce((a, p) => a + p.total, 0);
-  let h = '<div class="ptitle"><span>A pagar aos boosters' + (r.payables.length ? ` · <b class="neg">${fmt(-total)}</b>` : '') + '</span>' +
-    (r.payables.length ? '<button class="sm" onclick="removeAllPayables()">Remover tudo</button>' : '') + '</div>';
-  h += '<div class="plist">' + (r.payables.length ? r.payables.map(p =>
-    `<div class="prow"><span class="nm">${esc(p.booster)} <span class="sub">(${p.n} pedido${p.n > 1 ? 's' : ''})</span></span>` +
-    `<span class="rt"><b class="neg">${fmt(-p.total)}</b>` +
-    `<button class="sm" onclick="payBooster('${enc(p.booster)}')">Marcar como pago</button>` +
-    `<button class="sm" onclick="removePayable('${enc(p.booster)}')">Remover</button></span></div>`).join('')
-    : '<div class="empty">Nada a pagar aos boosters.</div>') + '</div>';
-  if (r.payables_hidden) {
-    h += `<div class="prow"><span class="sub">${r.payables_hidden} venda(s) removida(s) da lista</span>` +
-      `<button class="sm" onclick="restorePayables()">Restaurar removidos</button></div>`;
-  }
-  $('payables').innerHTML = h;
-}
 
 /* ---- compras pendentes ---- */
 function registerPurchase() {
@@ -1641,7 +1617,6 @@ function render() {
   const r = LAST, s = r.summary;
   renderPendentes();
   fillPurchaseOptions();
-  renderPayables(r);
   renderTabs(r.games);
   $('games').innerHTML = r.games.map(x => `<option>${esc(x)}</option>`).join('');
   $('cards').innerHTML = [
@@ -1653,9 +1628,6 @@ function render() {
     ['Lucro US$', fmt(s.profit_usd), cls(s.profit_usd)],
     ['Lucro R$', fmt(s.profit_brl, 'R$'), cls(s.profit_brl)],
   ].map(([t, v, c]) => `<div class="card panel">${t}<b class="${c}">${v}</b></div>`).join('');
-  const line = (title, arr) => `<div><span class="sub">${title}:</span> ` +
-    (arr.map(([n, v]) => `<span class="i">${esc(n)} <b class="${cls(v)}">${fmt(v)}</b></span>`).join('') || '-') + '</div>';
-  $('stats').innerHTML = line('Lucro por jogo', r.by_game) + line('Lucro por booster', r.by_booster);
   $('passers_tbl').innerHTML = passerTable(r.passers);
   renderRows();
 }
