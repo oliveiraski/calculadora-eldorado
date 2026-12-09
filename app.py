@@ -1218,21 +1218,6 @@ td.gc{width:28px}
   </div>
   <datalist id="games"><option>fortnite</option><option>valorant</option></datalist>
   <datalist id="allboosters"></datalist>
-  <datalist id="boosterlist"></datalist>
-
-  <div class="duo">
-    <div class="pbox panel">
-      <div class="ptitle">Boosts que comprei e estão pendentes</div>
-      <div class="pform" onkeydown="if(event.key==='Enter'){event.preventDefault();registerPurchase()}">
-        <label class="grow">Booster<input id="p_seller" list="boosterlist" placeholder="nome do booster"></label>
-        <label>Jogo<input id="p_game" list="games"></label>
-        <label>Quanto paguei US$<input id="p_price" type="number" step="0.01" min="0"></label>
-        <label>Nº pedido (opc.)<input id="p_order"></label>
-        <button class="primary" type="button" onclick="registerPurchase()">Registrar compra</button>
-      </div>
-      <div class="plist" id="pendentes"></div>
-    </div>
-  </div>
 
   <div class="toolbar">
     <div class="tabs" id="tabs"></div>
@@ -1477,30 +1462,9 @@ function pickPurchase(id, orderId) {
 
 function backupNow() { return tryDo(async () => { const j = await api('/api/backup', 'POST', {}); alert('Backup salvo em:\n' + j.path); }); }
 
-/* ---- compras pendentes ---- */
-function registerPurchase() {
-  return tryDo(async () => {
-    await api('/api/purchases', 'POST', {seller: $('p_seller').value, game: $('p_game').value,
-      price: $('p_price').value, order_id: $('p_order').value});
-    ['p_seller', 'p_game', 'p_price', 'p_order'].forEach(id => $(id).value = '');
-    await load();
-  });
-}
-function deletePurchase(encOid) {
-  if (!confirm('Excluir esta compra pendente?')) return;
-  return tryDo(async () => { await api('/api/purchases/' + encOid, 'DELETE'); await load(); });
-}
+/* ---- listas de boosters pros campos ---- */
 function renderPendentes() {
-  const pendingSellers = [...new Set(PURCHASES.map(p => p.seller))].sort();
-  $('boosterlist').innerHTML = pendingSellers.map(n => `<option value="${esc(n)}">`).join('');
   $('allboosters').innerHTML = BOOSTERS.map(b => `<option value="${esc(b.name)}">`).join('');
-  $('pendentes').innerHTML = PENDING.length
-    ? PENDING.map(p => `<div class="prow"><span class="nm">${esc(p.seller)} <span class="sub">· ${esc(p.game)} · ${shortDate(p.date)}</span>` +
-        (p.sale_id ? `<span class="tag ok" title="Ligada à venda de ${esc(p.client || '')}">→ ${esc(p.client || 'venda')}</span>` : '<span class="tag warn">sem venda</span>') + `</span>` +
-        `<span class="rt"><b>${fmt(p.price)}</b>` +
-        (p.sale_id ? '' : `<button class="sm" onclick="deletePurchase('${enc(p.order_id)}')">Excluir</button>`) +
-        `</span></div>`).join('')
-    : '<div class="empty">Nenhum boost em Pending delivery. A extensão atualiza esta lista sozinha a partir da página Purchased orders.</div>';
 }
 
 /* ---- formulário ---- */
