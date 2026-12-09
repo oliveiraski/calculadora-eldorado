@@ -573,6 +573,25 @@ def mark_done_paid():
     c.close()
 
 
+def period_profit(rate):
+    """lucro de hoje, da semana (desde segunda) e do mes, sem olhar os filtros da tabela.
+    mesma regra dos cards: cancelado nao conta venda mas o pago ao booster entra como prejuizo"""
+    today = date.today()
+    starts = {"today": today, "week": today - timedelta(days=today.weekday()), "month": today.replace(day=1)}
+    c = conn()
+    rows = [calc(r, rate) for r in c.execute("SELECT * FROM sales WHERE date>=? AND date<=?",
+                                            (min(starts.values()).isoformat(), today.isoformat())).fetchall()]
+    c.close()
+    out = {}
+    for k, st in starts.items():
+        sel = [r for r in rows if r["date"] >= st.isoformat()]
+        usd = round(sum(r["profit_usd"] for r in sel), 2)
+        out[k] = {"count": sum(1 for r in sel if r["status"] != "cancelado"),
+                  "pending": sum(1 for r in sel if r["status"] == "pendente"),
+                  "profit_usd": usd, "profit_brl": round(usd * rate, 2), "from": st.isoformat()}
+    return out
+
+
 def list_sales(q):
     mark_done_paid()
     try:
@@ -599,9 +618,9 @@ def list_sales(q):
     if period == "today":
         where.append("date=?")
         args.append(today.isoformat())
-    elif period == "week":
+    elif period == "week":  # semana corrente, de segunda ate hoje
         where.append("date>=?")
-        args.append((today - timedelta(days=6)).isoformat())
+        args.append((today - timedelta(days=today.weekday())).isoformat())
     elif period == "month":
         where.append("substr(date,1,7)=?")
         args.append(today.isoformat()[:7])
@@ -661,6 +680,7 @@ def list_sales(q):
         "by_booster": sorted([[k, round(v, 2)] for k, v in by_booster.items()], key=lambda x: -x[1]),
         "by_passer": sorted([[k, round(v, 2)] for k, v in by_passer.items()], key=lambda x: -x[1]),
         "passers": passer_stats(sales, rate),
+        "periods": period_profit(rate),
         "games": games,
     }
 
@@ -1124,6 +1144,10 @@ button.seg.on{color:var(--gold);border-color:rgba(217,169,78,.6);background:rgba
 .hc .card::before{background:var(--line)}
 .hc .card:nth-child(-n+2)::before{background:var(--gold)}
 .card small{display:block;font-size:10.5px;margin-top:1px;white-space:nowrap}
+.pcards .card{cursor:pointer}
+.pcards .card:hover{border-color:var(--muted)}
+.pcards .card.on{border-color:var(--gold)}
+.pcards .card small{white-space:normal}
 .hp{padding:7px 12px 9px}
 .hgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:8px;margin:8px 0}
 .bl{padding:3px 0}
@@ -1188,6 +1212,7 @@ td.gc{width:28px}
 </header>
 <main>
 <section id="vendas">
+  <div class="cards pcards" id="pcards" title="Clique para filtrar a tabela por esse período"></div>
   <div class="cards" id="cards"></div>
   <div class="panel hp" id="passers_box"><div class="ptitle">Lucro por repassador <span class="sub">(segue os filtros da tabela)</span></div><div class="pwrap" id="passers_tbl"></div></div>
 
@@ -1231,7 +1256,7 @@ td.gc{width:28px}
       <select id="fpasser" onchange="load()"><option value="">Todos repassadores</option></select>
       <select id="fperiod" onchange="load()">
         <option value="">Todo período</option><option value="today">Hoje</option>
-        <option value="week">Últimos 7 dias</option><option value="month">Este mês</option>
+        <option value="week">Esta semana</option><option value="month">Este mês</option>
       </select>
       <button class="primary" onclick="newSale()" title="Cadastrar uma venda feita fora do Eldorado">+ venda manual</button>
       <button onclick="exportCsv()">Exportar CSV</button>
@@ -1580,6 +1605,20 @@ function renderPasserTabs() {
   $('ptabs').innerHTML = PASSERS.map(n =>
     `<button class="tab ${n === active ? 'on' : ''}" data-p="${esc(n)}" onclick="selectPasser(this.dataset.p)">Pedidos do ${esc(n)}</button>`).join('');
 }
+// lucro do dia / semana / mes; clicar filtra a tabela, clicar de novo tira o filtro
+function renderPeriods(p) {
+  if (!p) return;
+  const on = $('fperiod').value;
+  const t = d => d.slice(8, 10) + '/' + d.slice(5, 7);
+  $('pcards').innerHTML = [['today', 'Lucro de hoje', ''], ['week', 'Lucro da semana', 'desde ' + t(p.week.from)],
+    ['month', 'Lucro do mês', 'desde ' + t(p.month.from)]].map(([k, label, since]) => {
+    const x = p[k];
+    return `<div class="card panel ${on === k ? 'on' : ''}" onclick="selectPeriod('${k}')">${label}` +
+      `<b class="${cls(x.profit_usd)}">${fmt(x.profit_usd)} <span style="font-size:12px;font-weight:500">${fmt(x.profit_brl, 'R$')}</span></b>` +
+      `<small class="sub">${x.count} venda${x.count === 1 ? '' : 's'}${x.pending ? ' · ' + x.pending + ' pendente' + (x.pending === 1 ? '' : 's') : ''}${since ? ' · ' + since : ''}</small></div>`;
+  }).join('');
+}
+function selectPeriod(k) { $('fperiod').value = $('fperiod').value === k ? '' : k; load(); }
 function selectPasser(n) { $('fpasser').value = $('fpasser').value === n ? '' : n; load(); }
 function oidOf(x) {
   if (x.order_id) return String(x.order_id);
@@ -1616,6 +1655,7 @@ function render() {
   fillPurchaseOptions();
   renderTabs(r.games);
   renderPasserTabs();
+  renderPeriods(r.periods);
   $('games').innerHTML = r.games.map(x => `<option>${esc(x)}</option>`).join('');
   $('cards').innerHTML = [
     ['Vendas', s.count, ''],
@@ -2448,7 +2488,7 @@ def usd_brl():
             or re.search(r'data-last-price="([\d.]+)"', html)
         if not m:
             raise ValueError("Não achei a cotação na página do Google Finance.")
-        rate = float(m.group(1))
+        rate = round(float(m.group(1)), 4)
         if not 1 < rate < 20:
             raise ValueError(f"Cotação estranha vinda do Google: {rate}")
         ts = m.group(2) if m.lastindex and m.lastindex >= 2 else None
