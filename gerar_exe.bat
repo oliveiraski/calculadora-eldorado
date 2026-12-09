@@ -7,7 +7,7 @@ python -m pip install --upgrade pywebview pyinstaller
 if errorlevel 1 goto erro
 
 echo Gerando o executavel...
-python -m PyInstaller --noconsole --onefile --name ControleBoosts app.py
+python -m PyInstaller --noconsole --onefile --icon icone.ico --name ControleBoosts app.py
 if errorlevel 1 goto erro
 
 REM o exe vem pra pasta do app, pra usar o MESMO boosts.db (antes ficava em dist com banco vazio)
