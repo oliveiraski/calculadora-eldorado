@@ -392,17 +392,22 @@ def last_paid(booster, game):
     return r[0] if r else 0.0
 
 
-def assign_booster(sale_id, booster):
+NO_BOOSTER = "(sem booster)"
+
+
+def assign_booster(sale_id, booster, clear=False):
     booster = (booster or "").strip()
-    if not booster:
+    if not booster and not clear:
         raise ValueError("Escolha um booster.")
     c = conn()
     row = c.execute("SELECT game FROM sales WHERE id=?", (sale_id,)).fetchone()
     c.close()
     if not row:
         raise ValueError("Venda não encontrada.")
-    price = last_paid(booster, row["game"] or "")
+    # sem booster = ninguem foi pago; limpar = volta a pedir o booster
+    price = 0 if (clear or booster == NO_BOOSTER) else last_paid(booster, row["game"] or "")
     c = conn()
+    c.execute("DELETE FROM purchases WHERE sale_id=? AND order_id LIKE 'manual-dup-%'", (sale_id,))
     c.execute("UPDATE purchases SET sale_id=NULL WHERE sale_id=?", (sale_id,))
     c.execute("UPDATE sales SET booster=?, paid=?, paid_on=NULL, payable_hidden=0 WHERE id=?", (booster, price, sale_id))
     c.commit()
@@ -1501,6 +1506,10 @@ html.light ::-webkit-scrollbar-track{background:var(--bg)}
 #phbox button{justify-content:flex-start;text-align:left}
 #phbox button.rm{color:var(--neg)}
 
+.nob{display:inline-flex;align-items:center;gap:4px;color:var(--muted);font-style:italic;font-size:12px}
+.nob button{width:18px;height:18px;padding:0;font-size:12px;line-height:1;background:none;border:1px solid transparent;color:var(--muted);font-style:normal}
+.nob button:hover{color:var(--neg);border-color:var(--line)}
+
 ::-webkit-scrollbar{height:10px;width:10px}
 ::-webkit-scrollbar-track{background:var(--bg)}
 ::-webkit-scrollbar-thumb{background:#25303a;border-radius:5px}
@@ -1772,7 +1781,9 @@ function quickBuyForm(x) {
     <button class="primary" onclick="saveQuickBuy(${x.id})">OK</button>
     <button onclick="closeQuickBuy()">×</button></div>`;
 }
+const NO_BOOSTER = '(sem booster)';
 function boosterCell(x) {
+  if (x.booster === NO_BOOSTER) return `<span class="nob">sem booster<button title="Desfazer: escolher um booster" onclick="clearBooster(${x.id})">×</button></span>`;
   if (x.booster) return esc(x.booster);
   if (x.status === 'cancelado') return '—';
   if (QB_ID === x.id) return quickBuyForm(x);
@@ -1784,7 +1795,7 @@ function boosterCell(x) {
   const opts = same.map(p => opt(p, false)).join('') +
     (other.length ? `<optgroup label="Outros jogos">${other.map(p => opt(p, true)).join('')}</optgroup>` : '') +
     (used.length ? `<optgroup label="Pagar de novo um booster já usado (não tira do outro pedido)">${used.map(p => opt(p, true)).join('')}</optgroup>` : '');
-  return `<div class="bwrap"><select class="bsel" onchange="pickPurchase(${x.id}, this.value)"><option value="">escolher pedido...</option>${opts}</select>` +
+  return `<div class="bwrap"><select class="bsel" onchange="pickPurchase(${x.id}, this.value)"><option value="">escolher pedido...</option><option value="__none__">— sem booster (ninguém foi pago)</option>${opts}</select>` +
     `<button title="Registrar compra de um booster para esta venda" onclick="openQuickBuy(${x.id})">+</button></div>`;
 }
 const HIST_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 7v5l3 2"/></svg>';
@@ -1870,8 +1881,13 @@ function initPassers() {
   $('h_passer').innerHTML = '<option value="">Todos repassadores</option>' + opts + '<option value="__none__">Sem repassador</option>';
   $('imppasser').innerHTML = '<option value="">Repassado por: —</option>' + opts;
 }
+function clearBooster(id) {
+  return tryDo(async () => { await api('/api/sales/' + id + '/assign', 'POST', {booster: '', clear: true}); await load(); });
+}
 function pickPurchase(id, orderId) {
   if (!orderId) return;
+  if (orderId === '__none__')
+    return tryDo(async () => { await api('/api/sales/' + id + '/assign', 'POST', {booster: NO_BOOSTER}); await load(); });
   return tryDo(async () => { await api('/api/sales/' + id + '/assign', 'POST', {purchase_id: orderId}); await load(); });
 }
 
@@ -3506,7 +3522,7 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("purchase_id"):
                     assign_purchase(sid, str(body["purchase_id"]))
                 else:
-                    assign_booster(sid, body.get("booster"))
+                    assign_booster(sid, body.get("booster"), clear=bool(body.get("clear")))
                 self.send_json({"ok": True})
             self.handle_api(run_assign)
         elif path == "/api/purchases":
