@@ -1154,6 +1154,24 @@ def sales_txt(data):
     return "\r\n".join(out).encode("utf-8-sig")
 
 
+def save_txt(kind, qs):
+    # a janela do app (pywebview) nao baixa arquivo, entao salva direto em Downloads e abre
+    q = {k: v[0] for k, v in parse_qs(qs or "").items()}
+    rows = _hist_rows(q)["rows"] if kind == "hist" else list_sales(q)["sales"]
+    pasta = os.path.join(os.path.expanduser("~"), "Downloads")
+    if not os.path.isdir(pasta):
+        pasta = os.path.expanduser("~")
+    nome = ("historico" if kind == "hist" else "clientes_boost") + datetime.now().strftime("_%Y-%m-%d_%H%M") + ".txt"
+    alvo = os.path.join(pasta, nome)
+    with open(alvo, "wb") as f:
+        f.write(sales_txt(rows))
+    try:
+        os.startfile(str(alvo))
+    except Exception:
+        pass
+    return str(alvo)
+
+
 # ---------------------------------------------------------------- interface
 HTML = r"""<!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Controle de Boosts</title><link rel="icon" type="image/png" href="data:image/png;base64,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">
@@ -1623,7 +1641,7 @@ html.light ::-webkit-scrollbar-track{background:var(--bg)}
         <option value="week">Esta semana</option><option value="month">Este mês</option>
       </select>
       <button class="primary" onclick="newSale()" title="Cadastrar uma venda feita fora do Eldorado">+ venda manual</button>
-      <button onclick="exportCsv()">Exportar bloco de notas</button>
+      <button onclick="exportCsv(event)">Exportar bloco de notas</button>
       <button onclick="backupNow()">Backup do banco</button>
     </div>
     <input type="hidden" id="fgame" value="">
@@ -1660,7 +1678,7 @@ html.light ::-webkit-scrollbar-track{background:var(--bg)}
       <select id="h_mode" onchange="loadHist()">
         <option value="feito">Só pedidos feitos</option><option value="ativos">Feitos + pendentes</option><option value="todos">Todos os status</option>
       </select>
-      <button onclick="exportHist()">Exportar bloco de notas</button>
+      <button onclick="exportHist(event)">Exportar bloco de notas</button>
     </div>
   </div>
   <div class="small" id="h_err" style="color:var(--neg);margin:0 0 6px"></div>
@@ -2240,7 +2258,16 @@ async function importText() {
     load();
   } catch (e) { $('impmsg').textContent = 'Erro: ' + e.message; }
 }
-function exportCsv() { window.location = '/api/export.txt?' + params(); }
+async function saveTxt(kind, qs, btn) {
+  const t = btn ? btn.textContent : '';
+  try {
+    const r = await api('/api/export-txt', 'POST', {kind, qs});
+    if (btn) { btn.textContent = 'Salvo em Downloads'; btn.title = r.path || ''; setTimeout(() => btn.textContent = t, 3000); }
+  } catch (e) {
+    window.location = '/api/' + (kind === 'hist' ? 'history' : 'export') + '.txt?' + qs;
+  }
+}
+function exportCsv(ev) { saveTxt('sales', params(), ev && ev.currentTarget); }
 
 /* ---- integração ---- */
 // cor do fundo: troca as variaveis do tema e guarda no navegador do app
@@ -2395,7 +2422,7 @@ async function loadHist() {
   HIST = r; histShown = 100;
   renderHist();
 }
-function exportHist() { window.location = '/api/history.txt?' + histParams(); }
+function exportHist(ev) { saveTxt('hist', histParams(), ev && ev.currentTarget); }
 function fillSel(id, list, first) {
   const el = $(id), cur = el.value;
   el.innerHTML = `<option value="">${first}</option>` + list.map(x => `<option value="${esc(x)}" ${x === cur ? 'selected' : ''}>${esc(x)}</option>`).join('');
@@ -3511,6 +3538,11 @@ class Handler(BaseHTTPRequestHandler):
                 set_passer(sid, self.read_body().get("passer"))
                 self.send_json({"ok": True})
             self.handle_api(run_passer)
+        elif path == "/api/export-txt":
+            def run_txt():
+                b = self.read_body()
+                self.send_json({"ok": True, "path": save_txt(b.get("kind"), b.get("qs"))})
+            self.handle_api(run_txt)
         elif path == "/api/config":
             def cfg_save():
                 b = self.read_body()
